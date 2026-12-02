@@ -411,10 +411,9 @@ points to an existing HMMsearch A3M or HHsearch HHR. Relative paths resolve besi
 `require_template_hits=True` on the runner to require observed template atoms on every chain that
 requests hits.
 
-For self-refolding a complete deposited protein monomer with coordinates annotated on every
-atom, pass a caller-owned scratch directory as `template_dir`. The source PDB accession
-comes from the deposition status or a PDB native-structure reference in the CIF.
-The reader verifies the complete chain against the divided mmCIF archive at `PDB_MIRROR_PATH`
-and writes a direct JSON template containing the archived mmCIF and a full-chain mapping.
-Keep the directory alive through inference and use `require_template_hits=True` to check
-the observed template atoms.
+For protein coordinate templates, pass a caller-owned scratch directory as `template_dir`.
+`condition_coordinate_1_atom` selects exact atoms and supplies their target coordinates; backbone-only
+masks and gapped residue selections are supported. Targets need not equal the live `atom_site`
+coordinates, and no PDB mirror is needed for coordinate templates. Normalize internal-coordinate
+groups to one frame per chain before calling this reader. Coordinate templates and search hits
+cannot both be supplied on the same chain. These are soft, per-chain templates, not docking restraints.

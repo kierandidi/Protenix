@@ -18,7 +18,6 @@ import copy
 import gzip
 import json
 import os
-import re
 import tempfile
 from collections import defaultdict
 from pathlib import Path
@@ -347,66 +346,8 @@ def _fixed_assembly_bonds(atoms, positions, chains):
     return bonds
 
 
-def _source_accession(block):
-    status = block.get("pdbx_database_status")
-    related = block.get("pdbx_database_related")
-    entry = ""
-    if status is not None and "entry_id" in status:
-        entry = status["entry_id"].as_item().lower()
-    elif related is not None and {"db_id", "db_name", "content_type"}.issubset(related):
-        native = (related["db_name"].as_array() == "PDB") & (
-            related["content_type"].as_array() == "native structure"
-        )
-        entries = set(related["db_id"].as_array()[native])
-        if len(entries) == 1:
-            entry = entries.pop().lower()
-    if not re.fullmatch(r"[0-9][a-z0-9]{3}", entry):
-        raise ValueError(
-            "A deposited self-template needs an unambiguous PDB source accession"
-        )
-    return entry
-
-
-def _archive_rows(sites, atoms):
-    """Match each input atom to a unique model-1 atom in the deposited coordinate frame."""
-    xyz = np.column_stack([sites[f"Cartn_{axis}"].as_array(float) for axis in "xyz"])
-
-    def keys(residues, names, elements, coordinates):
-        for res, name, elem, point in zip(
-            residues, names, elements, np.rint(coordinates * 1000).astype(int)
-        ):
-            # Both readers canonicalize the symmetry-equivalent terminal nitrogens of arginine.
-            if res == "ARG" and name in {"NH1", "NH2"}:
-                name = "NH"
-            yield (res, name, elem, *point)
-
-    index = {}
-    models = sites["pdbx_PDB_model_num"].as_array(int)
-    for i, key in enumerate(
-        keys(
-            sites["label_comp_id"].as_array(),
-            sites["label_atom_id"].as_array(),
-            sites["type_symbol"].as_array(),
-            xyz,
-        )
-    ):
-        if models[i] == 1:
-            index[key] = i if key not in index else -1
-    rows = np.array(
-        [
-            index.get(key, -1)
-            for key in keys(atoms.res_name, atoms.atom_name, atoms.element, atoms.coord)
-        ]
-    )
-    if (rows < 0).any() or len(np.unique(rows)) != len(atoms):
-        raise ValueError(
-            "Input atom identities or coordinates differ from the deposited structure or are ambiguous"
-        )
-    return rows
-
-
-def _deposited_templates(block, coords, atoms, positions, chains, directory):
-    """Use only observed residues from the named archive, verified against the entire fixed input."""
+def _coordinate_templates(block, coords, atoms, positions, chains, directory):
+    """Write only selected atoms, using saved targets rather than live coordinates."""
     indices = coords["idx0"].as_array(int)
     values = np.column_stack([coords[f"val{i}"].as_array(float) for i in range(3)])
     active = np.isfinite(values).all(axis=1)
@@ -423,57 +364,28 @@ def _deposited_templates(block, coords, atoms, positions, chains, directory):
         raise ValueError("Ambiguous atom indices in the coordinate annotation")
     marked = np.zeros(len(atoms), dtype=bool)
     marked[indices[active]] = True
-    if not np.allclose(
-        values[active], atoms.coord[indices[active]], atol=0.0011, rtol=0
-    ):
-        raise ValueError("Annotated coordinates differ from the deposited chain")
-
-    entry = _source_accession(block)
-    root = os.getenv("PDB_MIRROR_PATH")
-    if not root or directory is None:
-        raise ValueError(
-            "A deposited self-template needs PDB_MIRROR_PATH and a template directory"
-        )
-    with gzip.open(Path(root) / entry[1:3] / f"{entry}.cif.gz", "rt") as source:
-        sites = CIFFile.read(source).block["atom_site"]
-    archive_rows = _archive_rows(sites, atoms)
-    source_chains = sites["label_asym_id"].as_array()
-    source_positions = sites["label_seq_id"].as_array()
+    if directory is None:
+        raise ValueError("Coordinate templates need a caller-owned template directory")
+    sites = block["atom_site"]
+    xyz = np.full((len(atoms), 3), np.nan)
+    xyz[indices[active]] = values[active]
     for chain_id, (_, kind, entity) in chains.items():
         chain = atoms.chain_id == chain_id
-        chain_rows = archive_rows[chain]
-        if len(set(source_chains[chain_rows])) != 1:
-            raise ValueError(f"Input chain {chain_id} mixes deposited chains")
-        if kind != "ligand":
-            seq_ids = source_positions[chain_rows].astype(int)
-            step = np.diff(seq_ids)
-            if np.any(step < 0) or not np.array_equal(
-                step != 0, np.diff(positions[chain]) != 0
-            ):
-                raise ValueError(
-                    f"Input chain {chain_id} does not follow the deposited residue order"
-                )
         selected = chain & marked
         if not selected.any():
             continue
         if kind != "proteinChain":
-            raise ValueError("Deposited coordinate templates require protein residues")
+            raise ValueError("Coordinate templates require protein residues")
         if "templatesPath" in entity:
             raise ValueError(
-                "Both a deposited self-template and a template file were requested for the same chain"
+                "Both coordinate templates and template hits were requested for the same chain"
             )
         residues = np.unique(positions[selected])
-        if not np.array_equal(selected, chain & np.isin(positions, residues)):
-            raise ValueError(
-                "A deposited template needs coordinates for every atom of each selected residue"
-            )
-        rows = archive_rows[selected]
-        # The direct reader indexes observed residues in file order. A chain-only CIF keeps
-        # cropped positions aligned and leaves every unselected archive atom out of its masks.
-        archived = CIFCategory(
-            {key: column.as_array()[rows] for key, column in sites.items()}
-        )
-        cif = CIFFile({entry: CIFBlock({"atom_site": archived})})
+        rows = np.flatnonzero(selected)
+        columns = {key: column.as_array()[rows] for key, column in sites.items()}
+        for axis, values in zip("xyz", xyz[rows].T, strict=True):
+            columns[f"Cartn_{axis}"] = values
+        cif = CIFFile({"template": CIFBlock({"atom_site": CIFCategory(columns)})})
         template = {
             "mmcif": cif.serialize(),
             "queryIndices": (residues - 1).tolist(),
@@ -496,6 +408,11 @@ def annotated_cif_to_input_json(
     path = Path(mmcif_file)
     parser = MMCIFParser(str(path))
     block = parser.cif.block
+    groups = block.get("condition_CoordinateGroup_1_atom")
+    if groups is not None and (groups["val"].as_array(int) > 0).any():
+        raise ValueError(
+            "Normalize internal coordinate groups before building templates"
+        )
     coords = block.get("condition_coordinate_1_atom")
     atoms = parser.get_structure("first", model=1, bond_lenth_threshold=None)
     chain_types = {
@@ -540,7 +457,7 @@ def annotated_cif_to_input_json(
 
     _read_chain_references(block, path.parent, chains)
     if coords is not None:
-        _deposited_templates(block, coords, atoms, positions, chains, template_dir)
+        _coordinate_templates(block, coords, atoms, positions, chains, template_dir)
     return {
         "name": sample_name or path.stem,
         "sequences": sequences,

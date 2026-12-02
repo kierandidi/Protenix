@@ -9,7 +9,10 @@ from biotite.structure.io.pdbx import CIFCategory, CIFFile
 
 from protenix.data.constants import ATOM37_ORDER
 from protenix.data.inference.json_maker import annotated_cif_to_input_json, ccd
-from protenix.data.template.template_utils import TemplateFeatures, TemplateHitFeaturizer
+from protenix.data.template.template_utils import (
+    TemplateFeatures,
+    TemplateHitFeaturizer,
+)
 
 
 def test_annotated_cif_resolves_chain_files_and_preserves_disulfide(
@@ -51,7 +54,7 @@ def test_annotated_cif_resolves_chain_files_and_preserves_disulfide(
         annotated_cif_to_input_json(source)
 
 
-def test_whole_chain_uses_the_archived_structure(tmp_path, monkeypatch):
+def test_templates_use_selected_atoms_and_saved_coordinates(tmp_path, monkeypatch):
     monkeypatch.setattr(ccd, "get_one_letter_code", ProteinSequence.convert_letter_3to1)
     monkeypatch.setattr(ccd, "get_mol_type", lambda _: "protein")
     reference = Path(__file__).resolve().parents[1] / "scripts/msa/data/mmcif/102m.cif"
@@ -82,9 +85,16 @@ def test_whole_chain_uses_the_archived_structure(tmp_path, monkeypatch):
     (direct,) = json.loads(Path(protein["templatesPath"]).read_text())
     archive_sites = CIFFile.deserialize(direct["mmcif"]).block["atom_site"]
     for key in sites:
-        np.testing.assert_array_equal(
-            archive_sites[key].as_array(), sites[key].as_array()
-        )
+        if key.startswith("Cartn_"):
+            np.testing.assert_allclose(
+                archive_sites[key].as_array(float),
+                sites[key].as_array(float),
+                atol=0.001,
+            )
+        else:
+            np.testing.assert_array_equal(
+                archive_sites[key].as_array(), sites[key].as_array()
+            )
     assert (
         direct["queryIndices"]
         == direct["templateIndices"]
@@ -128,20 +138,40 @@ def test_whole_chain_uses_the_archived_structure(tmp_path, monkeypatch):
     cif.block["template_hits_by_chain_id"] = CIFCategory({"A": ["hits.hhr"]})
     (tmp_path / "hits.hhr").touch()
     cif.write(query)
-    with pytest.raises(
-        ValueError, match="Both a deposited self-template and a template file"
-    ):
+    with pytest.raises(ValueError, match="Both coordinate templates and template hits"):
         annotated_cif_to_input_json(query, template_dir=tmp_path)
     del cif.block["template_hits_by_chain_id"]
 
-    coords["val0"][0] += 2
-    cif.block[category] = CIFCategory(coords)
+    # Sparse backbone annotations can have targets different from atom_site coordinates.
+    keep = np.isin(residue_ids, selected) & np.isin(
+        sites["label_atom_id"].as_array()[order], ["N", "CA", "C", "O"]
+    )
+    sparse = {k: v[keep].copy() for k, v in coords.items()}
+    sparse["val0"] += 2
+    cif.block[category] = CIFCategory(sparse)
     cif.write(query)
-    with pytest.raises(ValueError, match="differ from the deposited chain"):
-        annotated_cif_to_input_json(query, template_dir=tmp_path)
-    cif.block[category] = CIFCategory({k: v[1:] for k, v in coords.items()})
+    job = annotated_cif_to_input_json(query, template_dir=tmp_path)
+    (direct,) = json.loads(
+        Path(job["sequences"][0]["proteinChain"]["templatesPath"]).read_text()
+    )
+    (features,) = reader.parse_json_templates([direct], protein["sequence"]).features
+    assert features["template_all_atom_masks"].sum() == keep.sum()
+    dense = TemplateFeatures.fix_template_features(
+        TemplateFeatures.package_template_features(hit_features=[features]),
+        num_res=len(protein["sequence"]),
+    )
+    assert dense["template_atom_mask"].sum() == keep.sum()
+    assert not dense["template_atom_mask"][:, :, 4:].any()
+    assert not features["template_all_atom_masks"][:, ATOM37_ORDER["CB"]].any()
+    np.testing.assert_allclose(
+        features["template_all_atom_positions"][selected, ATOM37_ORDER["CA"], 0],
+        expected[selected, 0] + 2,
+        atol=0.001,
+    )
+    sparse["val1"][0] = np.nan
+    cif.block[category] = CIFCategory(sparse)
     cif.write(query)
-    with pytest.raises(ValueError, match="every atom"):
+    with pytest.raises(ValueError, match="Partially defined"):
         annotated_cif_to_input_json(query, template_dir=tmp_path)
 
 
