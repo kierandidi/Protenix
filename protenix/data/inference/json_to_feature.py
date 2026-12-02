@@ -378,6 +378,24 @@ class SampleDictToFeatures:
             token_array, atom_array, include_discont_poly_poly_bonds=True
         )
         feature_dict = featurizer.get_all_input_features()
+        # Keep crop gaps in positional features; MSA, template and bond positions stay dense.
+        centers = atom_array[token_array.get_annotation("centre_atom_index")]
+        for eid, entry in enumerate(self.single_sample_dict["sequences"], 1):
+            entity = next(iter(entry.values()))
+            if "residueIndex" not in entity:
+                continue
+            indices = np.asarray(entity["residueIndex"])
+            if (
+                indices.shape != (len(entity["sequence"]),)
+                or indices.dtype.kind not in "iu"
+            ):
+                raise ValueError(
+                    "residueIndex must contain one integer per sequence residue"
+                )
+            selected = centers.label_entity_id == str(eid)
+            feature_dict["residue_index"][selected] = torch.from_numpy(
+                indices[centers.res_id[selected] - 1]
+            )
         cyclic_chain_ids = set(self.single_sample_dict.get("cyclicChainIds", ()))
         if cyclic_chain_ids:
             centre_atom_indices = np.asarray(

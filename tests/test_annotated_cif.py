@@ -48,6 +48,21 @@ def test_annotated_cif_resolves_chain_files_and_preserves_disulfide(
     assert {bond["position1"], bond["position2"]} == {3, 12}
     assert bond["atom1"] == bond["atom2"] == "SG"
 
+    # Residue offsets survive a sparse crop without changing sequence-relative bond positions.
+    sites = cif.block["atom_site"]
+    indices = sites["label_seq_id"].as_array(int)
+    indices[indices > 6] += 10
+    sites["label_seq_id"] = indices
+    for field in ("ptnr1_label_seq_id", "ptnr2_label_seq_id"):
+        values = cif.block["struct_conn"][field].as_array(int)
+        values[values > 6] += 10
+        cif.block["struct_conn"][field] = values
+    cif.write(source)
+    gapped = annotated_cif_to_input_json(source)
+    expected = sorted(set(indices))
+    assert gapped["sequences"][0]["proteinChain"]["residueIndex"] == expected
+    assert gapped["covalent_bonds"] == job["covalent_bonds"]
+
     cif.block["template_hits_by_chain_id"] = CIFCategory({"B": ["hits.hhr"]})
     cif.write(source)
     with pytest.raises(ValueError, match="chain B"):

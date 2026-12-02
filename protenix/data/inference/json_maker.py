@@ -437,6 +437,7 @@ def annotated_cif_to_input_json(
         if kind == "ligand":
             entity["ligand"] = "CCD_" + "_".join(codes)
         else:
+            entity["residueIndex"] = chain.res_id[bounds[:-1]].tolist()
             sequence = ccd.res_names_to_sequence(codes)
             protein = kind == "proteinChain"
             entity["sequence"] = sequence if protein else sequence.replace("X", "N")
