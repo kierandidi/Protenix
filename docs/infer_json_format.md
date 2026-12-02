@@ -403,7 +403,9 @@ The contents of each output file are as follows:
 
 ## Fixed assemblies in annotated mmCIF
 
-`protenix.data.inference.json_maker.annotated_cif_to_input_json(path)` reads a materialized assembly
+The format adapter is one module, independent of RFD4 and runtime launchers.
+
+[`annotated_cif_to_input_json(path)`](../protenix/data/inference/annotated_cif.py) reads a materialized assembly
 and returns one inference job. It preserves the supplied chain IDs, waters, modifications, and
 inter-residue covalent bonds. The optional category `_msa_paths_by_chain_id` points to a plain or
 gzipped alignment for each protein or RNA chain. For protein templates, `_template_hits_by_chain_id`

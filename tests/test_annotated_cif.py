@@ -8,7 +8,8 @@ from biotite.sequence import ProteinSequence
 from biotite.structure.io.pdbx import CIFCategory, CIFFile
 
 from protenix.data.constants import ATOM37_ORDER
-from protenix.data.inference.json_maker import annotated_cif_to_input_json, ccd
+from protenix.data.core import ccd
+from protenix.data.inference.annotated_cif import annotated_cif_to_input_json
 from protenix.data.template.template_utils import (
     TemplateFeatures,
     TemplateHitFeaturizer,
