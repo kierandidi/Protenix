@@ -154,6 +154,10 @@ class TemplateFeatures:
             atom_mask = np.take_along_axis(
                 template_features["template_all_atom_masks"], dense_atom_indices, axis=2
             )
+            # Index zero is N in atom37, but also the padding sentinel in this mapping.
+            valid_atom = dense_atom_indices != 0
+            valid_atom[..., 0] = template_features["template_aatype"] < STD_RESIDUES_WITH_GAP["UNK"]
+            atom_mask *= valid_atom
             atom_positions = np.take_along_axis(
                 template_features["template_all_atom_positions"],
                 dense_atom_indices[..., None],
