@@ -591,6 +591,9 @@ def build_ligand(entity_info: dict) -> dict:
             atom_array += ccd_atom_array
             res_id = idx + 1
             res_ids += [res_id] * len(ccd_atom_array)
+        # Single-atom CCDs have no bond table, but molecule grouping needs a BondList.
+        if atom_array.bonds is None:
+            atom_array.bonds = struc.BondList(len(atom_array))
         atom_info["atom_array"] = atom_array
         atom_info["atom_array"].res_id[:] = res_ids
     else:
