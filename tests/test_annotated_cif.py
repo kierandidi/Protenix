@@ -210,3 +210,34 @@ def test_phosphorylated_template_backbones_keep_the_deposited_ca(tmp_path):
     np.testing.assert_allclose(
         dense["template_atom_positions"][0, :, 1], expected, atol=0.001
     )
+
+
+def test_d_polypeptide_retains_modified_residue_identity(tmp_path, monkeypatch):
+    monkeypatch.setattr(ccd, "get_one_letter_code", lambda code: {"GLY": "G", "DHI": "H"}[code])
+    monkeypatch.setattr(ccd, "get_mol_type", lambda _: "protein")
+    cif = CIFFile.read(Path(__file__).resolve().parents[1] / "examples/2lwu.cif")
+    sites = cif.block["atom_site"]
+    keep = sites["label_seq_id"].as_array(int) <= 2
+    sites = CIFCategory({key: value.as_array()[keep] for key, value in sites.items()})
+    for key in ("label_comp_id", "auth_comp_id"):
+        codes = sites[key].as_array(str)
+        codes[codes == "HIS"] = "DHI"
+        sites[key] = codes
+    cif.block["atom_site"] = sites
+    del cif.block["struct_conn"]
+    cif.block["entity_poly"]["type"] = ["polypeptide(D)"]
+    sequence = cif.block["entity_poly_seq"]
+    keep = sequence["num"].as_array(int) <= 2
+    sequence = CIFCategory({key: value.as_array()[keep] for key, value in sequence.items()})
+    sequence["mon_id"] = ["GLY", "DHI"]
+    cif.block["entity_poly_seq"] = sequence
+    source = tmp_path / "d_chain.cif"
+    cif.write(source)
+    job = annotated_cif_to_input_json(source)
+    (entry,) = job["sequences"]
+    protein = entry["proteinChain"]
+    assert protein["id"] == ["A"]
+    assert protein["sequence"] == "GH"
+    assert protein["residueIndex"] == [1, 2]
+    assert protein["modifications"] == [{"ptmPosition": 2, "ptmType": "CCD_DHI"}]
+    assert not job["covalent_bonds"]
