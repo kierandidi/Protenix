@@ -172,6 +172,9 @@ def annotated_cif_to_input_json(
     path = Path(mmcif_file)
     parser = MMCIFParser(str(path))
     block = parser.cif.block
+    links = block.get("struct_conn")
+    if links is not None and (links["conn_type_id"].as_array(str) == "metalc").any():
+        raise ValueError("Explicit metal coordination constraints are not supported")
     groups = block.get("condition_CoordinateGroup_1_atom")
     if groups is not None and (groups["val"].as_array(int) > 0).any():
         raise ValueError(
