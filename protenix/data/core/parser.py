@@ -3183,25 +3183,29 @@ class AddAtomArrayAnnot(object):
                 - entity_id_int: np.array(int)
                 - sym_id_int: np.array(int)
         """
-        chain_ids = np.zeros(len(atom_array), dtype="<U16")
+        chain_ids = [""] * len(atom_array)
         chain_starts = get_chain_starts(atom_array, add_exclusive_stop=True)
 
         chain_counter = Counter()
+        reserved = set(atom_array.chain_id)
         for start, stop in zip(chain_starts[:-1], chain_starts[1:]):
             ori_chain_id = atom_array.chain_id[start]
             cnt = chain_counter[ori_chain_id]
             if cnt == 0:
                 new_chain_id = ori_chain_id
             else:
-                new_chain_id = f"{ori_chain_id}.{chain_counter[ori_chain_id]}"
+                while f"{ori_chain_id}.{cnt}" in reserved:
+                    cnt += 1
+                new_chain_id = f"{ori_chain_id}.{cnt}"
+                reserved.add(new_chain_id)
 
-            chain_ids[start:stop] = new_chain_id
-            chain_counter[ori_chain_id] += 1
+            chain_ids[start:stop] = [new_chain_id] * (stop - start)
+            chain_counter[ori_chain_id] = cnt + 1
 
         assert "" not in chain_ids
         # reset chain id
         atom_array.del_annotation("chain_id")
-        atom_array.set_annotation("chain_id", chain_ids)
+        atom_array.set_annotation("chain_id", np.asarray(chain_ids, dtype=str))
 
         entity_id_uniq = np.sort(np.unique(atom_array.label_entity_id))
         entity_id_dict = {e: i for i, e in enumerate(entity_id_uniq)}
