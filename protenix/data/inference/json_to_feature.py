@@ -34,6 +34,42 @@ from protenix.utils.logger import get_logger
 logger = get_logger(__name__)
 
 
+def replace_implicit_peptide_bonds(
+    atoms: AtomArray,
+    declared: set[tuple[int, int]],
+    polymer_types: dict[str, str],
+) -> None:
+    """Replace an inferred peptide bond when a declared ester overvalences its carbonyl."""
+    for left, right in declared:
+        if atoms.res_id[left] > atoms.res_id[right]:
+            left, right = right, left
+        if (
+            atoms.chain_id[left] != atoms.chain_id[right]
+            or atoms.res_id[right] != atoms.res_id[left] + 1
+            or atoms.atom_name[left] != "C"
+            or atoms.element[right] != "O"
+            or polymer_types.get(str(atoms.label_entity_id[left]))
+            not in {"polypeptide(L)", "polypeptide(D)"}
+        ):
+            continue
+        neighbours, orders = atoms.bonds.get_bonds(left)
+        peptide = np.flatnonzero(
+            (atoms.res_id[neighbours] == atoms.res_id[right])
+            & (atoms.chain_id[neighbours] == atoms.chain_id[left])
+            & (atoms.atom_name[neighbours] == "N")
+            & (orders == 1)
+        )
+        carbonyl = (atoms.element[neighbours] == "O") & (orders == 2)
+        if len(peptide) != 1 or not carbonyl.any() or orders.sum() != 5:
+            continue
+        implicit = tuple(sorted((left, int(neighbours[peptide[0]]))))
+        if implicit in declared:
+            raise ValueError(
+                "Declared peptide and ester links overvalence the carbonyl"
+            )
+        atoms.bonds.remove_bond(*implicit)
+
+
 class SampleDictToFeatures:
     def __init__(
         self, single_sample_dict: dict[str, Any], extract_features_for_tfg: bool = False
@@ -223,6 +259,7 @@ class SampleDictToFeatures:
             return atom_array
 
         bond_count = {}
+        declared: set[tuple[int, int]] = set()
         for bond_info_dict in self.input_dict["covalent_bonds"]:
             bond_atoms = []
             for idx, i in enumerate(["left", "right"]):
@@ -278,10 +315,12 @@ class SampleDictToFeatures:
                 raise ValueError(f"bondOrder must be 1, 2 or 3, got {order!r}")
             # Create bond between each asym chain pair
             for atom_idx1, atom_idx2 in zip(bond_atoms[0], bond_atoms[1]):
+                declared.add(tuple(sorted((int(atom_idx1), int(atom_idx2)))))
                 atom_array.bonds.add_bond(atom_idx1, atom_idx2, order)
                 bond_count[atom_idx1] = bond_count.get(atom_idx1, 0) + 1
                 bond_count[atom_idx2] = bond_count.get(atom_idx2, 0) + 1
 
+        replace_implicit_peptide_bonds(atom_array, declared, self.entity_poly_type)
         atom_array = remove_leaving_atoms(atom_array, bond_count)
 
         return atom_array
