@@ -202,6 +202,17 @@ def annotated_cif_to_input_json(
             entity["ligand"] = "CCD_" + "_".join(codes)
         else:
             entity["residueIndex"] = chain.res_id[bounds[:-1]].tolist()
+            backbone = ("C", "N") if kind == "proteinChain" else ("O3'", "P")
+            linked = set()
+            chain_positions = positions[indices]
+            for a, b, order in chain.bonds.as_array():
+                if chain_positions[a] > chain_positions[b]:
+                    a, b = b, a
+                if (chain.atom_name[a], chain.atom_name[b]) == backbone and order in (0, 1):
+                    linked.add((int(chain_positions[a]), int(chain_positions[b])))
+            breaks = [i for i in range(1, len(bounds) - 1) if (i, i + 1) not in linked]
+            if breaks:
+                entity["backboneBreaks"] = breaks
             sequence = ccd.res_names_to_sequence(codes)
             protein = kind == "proteinChain"
             entity["sequence"] = sequence if protein else sequence.replace("X", "N")

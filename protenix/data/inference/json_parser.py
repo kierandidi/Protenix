@@ -272,17 +272,22 @@ def _add_bonds_to_terminal_residues(atom_array: AtomArray) -> AtomArray:
     return atom_array
 
 
-def _build_polymer_atom_array(ccd_seqs: list[str]) -> tuple[AtomArray, struc.BondList]:
+def _build_polymer_atom_array(
+    ccd_seqs: list[str], backbone_breaks: list[int] | None = None
+) -> AtomArray:
     """
     Build polymer atom_array from ccd codes, but not remove leaving atoms
 
     Args:
-        ccd_seqs: a list of ccd code in sequence, ["MET", "ALA"] or ["DA", "DT"]
+        ccd_seqs: a list of CCD component codes.
+        backbone_breaks: One-based positions after which no backbone link exists.
 
     Returns:
-        AtomArray: Biotite AtomArray of chain
-        BondList: Biotite BondList of polymer bonds (C-N or O3'-P)
+        AtomArray: Chain with native intra-residue and retained backbone bonds.
     """
+    breaks = set(backbone_breaks or ())
+    if any(type(i) is not int or not 1 <= i < len(ccd_seqs) for i in breaks):
+        raise ValueError("backboneBreaks must name positions before the last residue")
     chain = struc.AtomArray(0)
     for res_id, res_name in enumerate(ccd_seqs):
         # Keep all leaving atoms, will remove leaving atoms later
@@ -293,6 +298,10 @@ def _build_polymer_atom_array(ccd_seqs: list[str]) -> tuple[AtomArray, struc.Bon
         chain += residue
     res_starts = struc.get_residue_starts(chain, add_exclusive_stop=True)
     polymer_bonds = ccd._connect_inter_residue(chain, res_starts)
+    if breaks:
+        rows = polymer_bonds.as_array()
+        keep = ~np.isin(np.minimum(chain.res_id[rows[:, 0]], chain.res_id[rows[:, 1]]), list(breaks))
+        polymer_bonds = struc.BondList(len(chain), rows[keep])
 
     if chain.bonds is None:
         chain.bonds = polymer_bonds
@@ -300,6 +309,11 @@ def _build_polymer_atom_array(ccd_seqs: list[str]) -> tuple[AtomArray, struc.Bon
         chain.bonds = chain.bonds.merge(polymer_bonds)
 
     chain = _add_bonds_to_terminal_residues(chain)
+    if breaks:
+        for i, j, _ in chain.bonds.as_array():
+            left, right = sorted((int(chain.res_id[i]), int(chain.res_id[j])))
+            if right == left + 1 and left in breaks:
+                chain.bonds.remove_bond(i, j)
 
     bond_count = {}
     for i, j, t in polymer_bonds._bonds:
@@ -341,7 +355,7 @@ def build_polymer(entity_info: dict) -> dict:
                     raise ValueError(f"unknown modification type: {mtype}")
         if glycans := info.get("glycans"):
             logger.warning(f"glycans not supported: {glycans}")
-        chain_array = _build_polymer_atom_array(ccd_seqs)
+        chain_array = _build_polymer_atom_array(ccd_seqs, info.get("backboneBreaks"))
 
     elif poly_type in ("dnaSequence", "rnaSequence"):
         map_1to3 = DNA_1to3 if poly_type == "dnaSequence" else RNA_1to3
@@ -354,7 +368,7 @@ def build_polymer(entity_info: dict) -> dict:
                     ccd_seqs[index] = mtype[4:]
                 else:
                     raise ValueError(f"unknown modification type: {mtype}")
-        chain_array = _build_polymer_atom_array(ccd_seqs)
+        chain_array = _build_polymer_atom_array(ccd_seqs, info.get("backboneBreaks"))
 
     else:
         raise ValueError(

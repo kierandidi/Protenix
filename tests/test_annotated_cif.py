@@ -63,6 +63,14 @@ def test_annotated_cif_resolves_chain_files_and_preserves_disulfide(
     expected = sorted(set(indices))
     assert gapped["sequences"][0]["proteinChain"]["residueIndex"] == expected
     assert gapped["covalent_bonds"] == job["covalent_bonds"]
+    # Renumbering alone leaves the author-numbered backbone connected.
+    assert "backboneBreaks" not in gapped["sequences"][0]["proteinChain"]
+    assert "backboneBreaks" not in job["sequences"][0]["proteinChain"]
+    keep = sites["auth_seq_id"].as_array(int) != 6
+    cif.block["atom_site"] = CIFCategory({key: col.as_array()[keep] for key, col in sites.items()})
+    cif.write(source)
+    cropped = annotated_cif_to_input_json(source)
+    assert cropped["sequences"][0]["proteinChain"]["backboneBreaks"] == [5]
 
     cif.block["template_hits_by_chain_id"] = CIFCategory({"B": ["hits.hhr"]})
     cif.write(source)
@@ -210,3 +218,31 @@ def test_phosphorylated_template_backbones_keep_the_deposited_ca(tmp_path):
     np.testing.assert_allclose(
         dense["template_atom_positions"][0, :, 1], expected, atol=0.001
     )
+
+
+@pytest.mark.parametrize("breaks", [None, [1]])
+def test_native_builder_and_writer_preserve_polymer_breaks(monkeypatch, breaks):
+    from biotite.structure.info import residue
+    from protenix.data.inference import json_parser as native
+    from protenix.data.utils import CIFWriter
+
+    def component(code, **_):
+        atoms = residue(code)
+        return atoms[atoms.element != "H"]
+
+    monkeypatch.setattr(native.ccd, "get_component_atom_array", component)
+    monkeypatch.setattr(native.ccd, "get_mol_type", lambda _: "protein")
+    # Leaving-group chemistry is separately exercised on the actual native features.
+    monkeypatch.setattr(native, "remove_leaving_atoms", lambda atoms, _: atoms)
+    monkeypatch.setattr(native, "_remove_non_std_ccd_leaving_atoms", lambda atoms: atoms)
+    atoms = native._build_polymer_atom_array(["ALA"] * 3, breaks)
+    atoms.chain_id[:] = "A"
+    atoms.set_annotation("label_entity_id", np.array(["1"] * len(atoms)))
+    c = np.flatnonzero((atoms.res_id == 1) & (atoms.atom_name == "C")).item()
+    n = np.flatnonzero((atoms.res_id == 2) & (atoms.atom_name == "N")).item()
+    assert ((c, n, 1) in atoms.bonds.as_set()) == (breaks is None)
+    original = atoms.res_id.copy()
+    writer = CIFWriter(atoms, {"1": "polypeptide(L)"})
+    expected = [1, 2, 3] if breaks is None else [1, 3, 4]
+    assert list(dict.fromkeys(writer.atom_array.res_id)) == expected
+    np.testing.assert_array_equal(atoms.res_id, original)
