@@ -246,3 +246,67 @@ def test_native_builder_and_writer_preserve_polymer_breaks(monkeypatch, breaks):
     expected = [1, 2, 3] if breaks is None else [1, 3, 4]
     assert list(dict.fromkeys(writer.atom_array.res_id)) == expected
     np.testing.assert_array_equal(atoms.res_id, original)
+
+
+@pytest.mark.parametrize(
+    "kind",
+    ["ester", "canonical", "conflicting", "nitrogen_side_link", "phosphate_branch"],
+)
+def test_declared_ester_replaces_only_overvalent_peptide(monkeypatch, kind):
+    from biotite.structure import AtomArray, BondList
+    from protenix.data.inference import json_to_feature as native
+
+    # Full heavy-atom carbonyl graph distinguishes ester replacement from N-H replacement.
+    atoms = AtomArray(7)
+    atoms.chain_id[:] = "A"
+    atoms.res_id[:] = [1, 1, 1, 2, 2, 1, 2]
+    atoms.atom_name[:] = ["C", "O", "CA", "N", "OG", "CB", "CA"]
+    atoms.element[:] = ["C", "O", "C", "N", "O", "C", "C"]
+    atoms.set_annotation("label_entity_id", np.array(["1"] * 7))
+    atoms.set_annotation("copy_id", np.ones(7, dtype=int))
+    atoms.bonds = BondList(
+        7, np.array([[0, 1, 2], [0, 2, 1], [0, 3, 1], [2, 5, 1], [3, 6, 1], [6, 4, 1]])
+    )
+    polymer = "polypeptide(L)"
+    pairs = [(0, 4)]
+    if kind == "canonical":
+        pairs = [(0, 3)]
+    elif kind == "conflicting":
+        pairs.append((0, 3))
+    elif kind == "nitrogen_side_link":
+        pairs = [(5, 3)]
+    elif kind == "phosphate_branch":
+        atoms.atom_name[:] = ["O3'", "C3'", "O2'", "P", "OP1", "C2'", "O5'"]
+        atoms.element[:] = ["O", "C", "O", "P", "O", "C", "O"]
+        atoms.bonds = BondList(
+            7, np.array([[0, 1, 1], [0, 3, 1], [2, 5, 1], [3, 4, 2]])
+        )
+        pairs = [(2, 3)]
+        polymer = "polyribonucleotide"
+    before = atoms.bonds.as_set()
+    declared = [
+        dict(
+            entity1=1,
+            entity2=1,
+            copy1=1,
+            copy2=1,
+            position1=int(atoms.res_id[i]),
+            position2=int(atoms.res_id[j]),
+            atom1=str(atoms.atom_name[i]),
+            atom2=str(atoms.atom_name[j]),
+        )
+        for i, j in pairs
+    ]
+    builder = object.__new__(native.SampleDictToFeatures)
+    builder.input_dict = {"covalent_bonds": declared}
+    builder.entity_poly_type = {"1": polymer}
+    monkeypatch.setattr(native, "remove_leaving_atoms", lambda array, _: array)
+    if kind == "conflicting":
+        with pytest.raises(ValueError, match="overvalence the carbonyl"):
+            builder.add_bonds_between_entities(atoms)
+    else:
+        observed = builder.add_bonds_between_entities(atoms)
+        expected = before | {(*sorted(pair), 1) for pair in pairs}
+        if kind == "ester":
+            expected.remove((0, 3, 1))
+        assert observed.bonds.as_set() == expected
