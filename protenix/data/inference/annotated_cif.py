@@ -181,6 +181,7 @@ def annotated_cif_to_input_json(
     atoms = parser.get_structure("first", model=1, bond_lenth_threshold=None)
     chain_types = {
         "polypeptide(L)": "proteinChain",
+        "polypeptide(D)": "proteinChain",
         "polyribonucleotide": "rnaSequence",
         "polydeoxyribonucleotide": "dnaSequence",
     }
