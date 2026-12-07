@@ -580,6 +580,29 @@ def superimpose(
     return transform.apply(mobile), transform
 
 
+def space_polymer_breaks(atoms: AtomArray, entity_poly_type: dict[str, str]) -> None:
+    """Keep CIF readers from inventing backbone links across disconnected residues."""
+    if atoms.bonds is None or "label_entity_id" not in atoms.get_annotation_categories():
+        return
+    bonds = {tuple(sorted((int(i), int(j)))) for i, j, _ in atoms.bonds.as_array()}
+    original = atoms.res_id.copy()
+    starts = struc.get_residue_starts(atoms, add_exclusive_stop=True)
+    offset = 0
+    for index, (start, stop) in enumerate(zip(starts[:-1], starts[1:])):
+        if index == 0 or atoms.chain_id[start] != atoms.chain_id[starts[index - 1]]:
+            offset = 0
+        else:
+            previous = starts[index - 1]
+            kind = entity_poly_type.get(str(atoms.label_entity_id[start]), "")
+            backbone = ("C", "N") if kind.startswith("polypeptide") else ("O3'", "P")
+            if kind and original[start] == original[previous] + 1:
+                left = np.flatnonzero(atoms.atom_name[previous:start] == backbone[0]) + previous
+                right = np.flatnonzero(atoms.atom_name[start:stop] == backbone[1]) + start
+                if len(left) == len(right) == 1 and tuple(sorted((int(left[0]), int(right[0])))) not in bonds:
+                    offset += 1
+        atoms.res_id[start:stop] = original[start:stop] + offset
+
+
 class CIFWriter:
     """
     Write AtomArray to cif.
@@ -600,6 +623,7 @@ class CIFWriter:
     ):
         self.atom_array = copy.deepcopy(atom_array)
         self.entity_poly_type = entity_poly_type
+        space_polymer_breaks(self.atom_array, entity_poly_type or {})
         self.atom_array_output_mask = atom_array_output_mask
 
     def _get_unresolved_block(self):
