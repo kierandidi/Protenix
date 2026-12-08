@@ -215,7 +215,11 @@ def annotated_cif_to_input_json(
                 entity["backboneBreaks"] = breaks
             sequence = ccd.res_names_to_sequence(codes)
             protein = kind == "proteinChain"
-            entity["sequence"] = sequence if protein else sequence.replace("X", "N")
+            # Native sequences support 20 amino acids and X; modifications retain SEC/PYL.
+            entity["sequence"] = (
+                sequence.replace("U", "X").replace("O", "X")
+                if protein else sequence.replace("X", "N")
+            )
             pos, code = (
                 ("ptmPosition", "ptmType")
                 if protein
