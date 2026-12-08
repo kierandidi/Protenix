@@ -383,7 +383,9 @@ class SampleDictToFeatures:
         """
         atom_array = self.build_full_atom_array()
         atom_array = self.add_bonds_between_entities(atom_array)
-        atom_array = self.mse_to_met(atom_array)
+        # Fixed annotated inputs retain the authored selenium chemistry.
+        if not self.single_sample_dict.get("preserveMse", False):
+            atom_array = self.mse_to_met(atom_array)
         atom_array = self.add_atom_array_attributes(atom_array, self.entity_poly_type)
         return atom_array
 
