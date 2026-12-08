@@ -21,15 +21,19 @@ import tempfile
 from pathlib import Path
 
 import numpy as np
-from biotite.structure import get_residue_starts
+from biotite.structure import AtomArray, get_residue_starts
 from biotite.structure.io.pdbx import CIFBlock, CIFCategory, CIFFile
 
-from protenix.data.constants import STD_RESIDUES
+from protenix.data.constants import ATOM37_ORDER, STD_RESIDUES
 from protenix.data.core import ccd
 from protenix.data.core.parser import MMCIFParser
 
 
-def _read_chain_references(block, directory, chains):
+_Chains = dict[str, tuple[int, str, dict]]
+
+
+def _read_chain_references(block: CIFBlock, directory: Path, chains: _Chains) -> None:
+    """Attach per-chain MSA and template files, relative to the input CIF."""
     for category, field in (
         ("msa_paths_by_chain_id", "unpairedMsa"),
         ("template_hits_by_chain_id", "templatesPath"),
@@ -59,7 +63,10 @@ def _read_chain_references(block, directory, chains):
                     entity[field] = msa.read()
 
 
-def _fixed_assembly_bonds(atoms, positions, chains):
+def _fixed_assembly_bonds(
+    atoms: AtomArray, positions: np.ndarray, chains: _Chains
+) -> list[dict]:
+    """Keep explicit links; native builders supply consecutive polymer bonds."""
     bonds = []
     edges = atoms.bonds.as_array()
     left_atom, right_atom = edges[:, 0], edges[:, 1]
@@ -110,15 +117,19 @@ def _fixed_assembly_bonds(atoms, positions, chains):
     return bonds
 
 
-def _coordinate_templates(block, coords, atoms, positions, chains, directory):
+def _coordinate_templates(
+    block: CIFBlock, atoms: AtomArray, positions: np.ndarray, chains: _Chains,
+    directory: str | Path | None,
+) -> None:
     """Write only selected atoms, using saved targets rather than live coordinates."""
+    coords = block.get("condition_coordinate_1_atom")
+    if coords is None:
+        return
     indices = coords["idx0"].as_array(int)
     values = np.column_stack([coords[f"val{i}"].as_array(float) for i in range(3)])
     active = np.isfinite(values).all(axis=1)
     if not np.all(active | np.isnan(values).all(axis=1)):
         raise ValueError("Partially defined coordinate annotation")
-    if not active.any():
-        return
     if (
         block["atom_site"].row_count != len(atoms)
         or (indices < 0).any()
@@ -126,6 +137,8 @@ def _coordinate_templates(block, coords, atoms, positions, chains, directory):
         or len(np.unique(indices)) != len(indices)
     ):
         raise ValueError("Ambiguous atom indices in the coordinate annotation")
+    if not active.any():
+        return
     marked = np.zeros(len(atoms), dtype=bool)
     marked[indices[active]] = True
     if directory is None:
@@ -144,6 +157,14 @@ def _coordinate_templates(block, coords, atoms, positions, chains, directory):
             raise ValueError(
                 "Both coordinate templates and template hits were requested for the same chain"
             )
+        names = atoms.atom_name[selected]
+        supported = np.isin(names, [name for name in ATOM37_ORDER if name != "OXT"]) | (
+            (atoms.res_name[selected] == "MSE") & (names == "SE")
+        )
+        if np.any(~supported & (names != "OXT")):
+            raise ValueError(f"Unsupported template atom {names[~supported & (names != 'OXT')][0]}")
+        if not supported.any():
+            raise ValueError(f"No model template atoms for chain {chain_id}")
         residues = np.unique(positions[selected])
         rows = np.flatnonzero(selected)
         columns = {key: column.as_array()[rows] for key, column in sites.items()}
@@ -177,7 +198,6 @@ def annotated_cif_to_input_json(
         raise ValueError(
             "Normalize internal coordinate groups before building templates"
         )
-    coords = block.get("condition_coordinate_1_atom")
     atoms = parser.get_structure("first", model=1, bond_lenth_threshold=None)
     chain_types = {
         "polypeptide(L)": "proteinChain",
@@ -236,8 +256,7 @@ def annotated_cif_to_input_json(
         sequences.append({kind: entity})
 
     _read_chain_references(block, path.parent, chains)
-    if coords is not None:
-        _coordinate_templates(block, coords, atoms, positions, chains, template_dir)
+    _coordinate_templates(block, atoms, positions, chains, template_dir)
     return {
         "name": sample_name or path.stem,
         "sequences": sequences,

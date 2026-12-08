@@ -352,3 +352,85 @@ def test_native_sequence_preserves_modified_component(
         assert entity["modifications"] == [{"ptmPosition": 1, "ptmType": "CCD_" + residue}]
     else:
         assert "modifications" not in entity
+
+
+@pytest.mark.parametrize("indices,values,error", [
+    ([-1], [[np.nan] * 3], "Ambiguous atom indices"),
+    ([999], [[np.nan] * 3], "Ambiguous atom indices"),
+    ([0, 0], [[np.nan] * 3] * 2, "Ambiguous atom indices"),
+    ([0], [[1.0, np.nan, 3.0]], "Partially defined"),
+    ([0], [[np.inf] * 3], "Partially defined"),
+    ([0], [[np.nan] * 3], None),
+])
+def test_coordinate_annotations_validate_even_when_unset(tmp_path, indices, values, error):
+    from biotite.structure.info import residue
+    from biotite.structure.io.pdbx import set_structure
+
+    cif = CIFFile()
+    set_structure(cif, residue("ALA"))
+    path = tmp_path / "input.cif"
+    cif.write(path)
+    expected = annotated_cif_to_input_json(path)
+    cif.block["condition_coordinate_1_atom"] = CIFCategory({
+        "idx0": indices, **{f"val{i}": np.array(values)[:, i] for i in range(3)}
+    })
+    cif.write(path)
+    if error:
+        with pytest.raises(ValueError, match=error):
+            annotated_cif_to_input_json(path)
+    else:
+        assert annotated_cif_to_input_json(path) == expected
+
+
+@pytest.mark.parametrize("atom", ["P", "OXT"])
+def test_selected_template_atoms_must_reach_native_features(tmp_path, atom):
+    from biotite.structure import AtomArray
+    from biotite.structure.io.pdbx import set_structure
+
+    atoms = AtomArray(1)
+    atoms.chain_id[:] = "A"
+    atoms.res_id[:] = 1
+    atoms.res_name[:] = "SEP" if atom == "P" else "ALA"
+    atoms.atom_name[:] = atom
+    atoms.element[:] = "P" if atom == "P" else "O"
+    atoms.coord[:] = [1, 2, 3]
+    cif = CIFFile()
+    set_structure(cif, atoms)
+    entity_id = cif.block["atom_site"]["label_entity_id"].as_array()[0]
+    cif.block["entity_poly"] = CIFCategory({"entity_id": [entity_id], "type": ["polypeptide(L)"]})
+    cif.block["condition_coordinate_1_atom"] = CIFCategory({
+        "idx0": [0], "val0": [1], "val1": [2], "val2": [3]
+    })
+    path = tmp_path / "template.cif"
+    cif.write(path)
+    with pytest.raises(ValueError, match="Unsupported template atom|No model template atoms"):
+        annotated_cif_to_input_json(path, template_dir=tmp_path)
+
+
+
+def test_mse_template_keeps_selenium_in_native_methionine_features(tmp_path):
+    from biotite.structure.info import residue
+    from biotite.structure.io.pdbx import set_structure
+
+    atoms = residue("MSE")
+    atoms = atoms[(atoms.element != "H") & (atoms.atom_name != "OXT")]
+    atoms.chain_id[:] = "A"
+    atoms.res_id[:] = 1
+    atoms.set_annotation("b_factor", np.zeros(len(atoms)))
+    atoms.set_annotation("occupancy", np.ones(len(atoms)))
+    cif = CIFFile()
+    set_structure(cif, atoms)
+    reader = TemplateHitFeaturizer(str(tmp_path), _zero_center_positions=False)
+    result = reader.parse_json_templates([
+        {"mmcif": cif.serialize(), "queryIndices": [0], "templateIndices": [0]}
+    ], "M")
+    assert not result.errors
+    hits = result.features
+    dense = TemplateFeatures.fix_template_features(
+        TemplateFeatures.package_template_features(hit_features=hits), num_res=1
+    )
+    assert dense["template_atom_mask"].sum() == len(atoms)
+    np.testing.assert_allclose(
+        dense["template_atom_positions"][0, 0, 6],
+        atoms.coord[atoms.atom_name == "SE"][0], atol=0.001,
+    )
