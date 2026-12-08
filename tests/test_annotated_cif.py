@@ -310,3 +310,45 @@ def test_declared_ester_replaces_only_overvalent_peptide(monkeypatch, kind):
         if kind == "ester":
             expected.remove((0, 3, 1))
         assert observed.bonds.as_set() == expected
+
+
+@pytest.mark.parametrize(
+    "residue, letter, polymer, expected",
+    [("SEC", "U", "polypeptide(L)", "X"),
+     ("PYL", "O", "polypeptide(L)", "X"),
+     ("MSE", "M", "polypeptide(L)", "M"),
+     ("ALA", "A", "polypeptide(L)", "A"),
+     ("U", "U", "polyribonucleotide", "U")],
+)
+def test_native_sequence_preserves_modified_component(
+    tmp_path, monkeypatch, residue, letter, polymer, expected
+):
+    from types import SimpleNamespace
+    from biotite.structure import AtomArray, BondList
+    from biotite.structure.io.pdbx import CIFBlock
+    from protenix.data.inference import annotated_cif
+    from protenix.data.inference.json_parser import PROTEIN_1to3
+
+    atoms = AtomArray(1)
+    atoms.chain_id[:] = "A"
+    atoms.res_id[:] = 1
+    atoms.res_name[:] = residue
+    atoms.atom_name[:] = "CA" if polymer == "polypeptide(L)" else "C4'"
+    atoms.set_annotation("label_entity_id", np.array(["1"]))
+    atoms.bonds = BondList(1)
+    parser = SimpleNamespace(
+        cif=SimpleNamespace(block=CIFBlock()), entity_poly_type={"1": polymer},
+        get_structure=lambda *args, **kwargs: atoms,
+    )
+    monkeypatch.setattr(annotated_cif, "MMCIFParser", lambda _: parser)
+    monkeypatch.setattr(ccd, "get_one_letter_code", lambda _: letter)
+    job = annotated_cif_to_input_json(tmp_path / "input.cif")
+    kind = "proteinChain" if polymer == "polypeptide(L)" else "rnaSequence"
+    entity = job["sequences"][0][kind]
+    assert entity["sequence"] == expected
+    if kind == "proteinChain":
+        assert entity["sequence"] in PROTEIN_1to3
+    if residue in ("SEC", "PYL", "MSE"):
+        assert entity["modifications"] == [{"ptmPosition": 1, "ptmType": "CCD_" + residue}]
+    else:
+        assert "modifications" not in entity
