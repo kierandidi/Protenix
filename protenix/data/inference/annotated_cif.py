@@ -28,7 +28,6 @@ from protenix.data.constants import ATOM37_ORDER, STD_RESIDUES
 from protenix.data.core import ccd
 from protenix.data.core.parser import MMCIFParser
 
-
 _Chains = dict[str, tuple[int, str, dict]]
 
 
@@ -259,6 +258,7 @@ def annotated_cif_to_input_json(
     _coordinate_templates(block, atoms, positions, chains, template_dir)
     return {
         "name": sample_name or path.stem,
+        "preserveMse": True,
         "sequences": sequences,
         "covalent_bonds": _fixed_assembly_bonds(atoms, positions, chains),
     }

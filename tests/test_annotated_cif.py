@@ -223,6 +223,7 @@ def test_phosphorylated_template_backbones_keep_the_deposited_ca(tmp_path):
 @pytest.mark.parametrize("breaks", [None, [1]])
 def test_native_builder_and_writer_preserve_polymer_breaks(monkeypatch, breaks):
     from biotite.structure.info import residue
+
     from protenix.data.inference import json_parser as native
     from protenix.data.utils import CIFWriter
 
@@ -254,6 +255,7 @@ def test_native_builder_and_writer_preserve_polymer_breaks(monkeypatch, breaks):
 )
 def test_declared_ester_replaces_only_overvalent_peptide(monkeypatch, kind):
     from biotite.structure import AtomArray, BondList
+
     from protenix.data.inference import json_to_feature as native
 
     # Full heavy-atom carbonyl graph distinguishes ester replacement from N-H replacement.
@@ -324,8 +326,10 @@ def test_native_sequence_preserves_modified_component(
     tmp_path, monkeypatch, residue, letter, polymer, expected
 ):
     from types import SimpleNamespace
+
     from biotite.structure import AtomArray, BondList
     from biotite.structure.io.pdbx import CIFBlock
+
     from protenix.data.inference import annotated_cif
     from protenix.data.inference.json_parser import PROTEIN_1to3
 
@@ -434,3 +438,25 @@ def test_mse_template_keeps_selenium_in_native_methionine_features(tmp_path):
         dense["template_atom_positions"][0, 0, 6],
         atoms.coord[atoms.atom_name == "SE"][0], atol=0.001,
     )
+
+
+@pytest.mark.parametrize("preserve", [False, True])
+def test_fixed_selenomethionine_keeps_selenium(monkeypatch, preserve):
+    from biotite.structure.info import residue
+
+    from protenix.data.inference import json_to_feature as native
+
+    atoms = residue("MSE")
+    atoms = atoms[atoms.element != "H"]
+    builder = object.__new__(native.SampleDictToFeatures)
+    builder.single_sample_dict = {"preserveMse": True} if preserve else {}
+    builder.entity_poly_type = {"1": "polypeptide(L)"}
+    monkeypatch.setattr(builder, "build_full_atom_array", lambda: atoms.copy())
+    monkeypatch.setattr(builder, "add_bonds_between_entities", lambda array: array)
+    monkeypatch.setattr(builder, "add_atom_array_attributes", lambda array, _: array)
+    actual = builder.get_atom_array()
+    name, element, code = ("SE", "SE", "MSE") if preserve else ("SD", "S", "MET")
+    selected = actual.atom_name == name
+    assert selected.sum() == 1
+    assert actual.element[selected].tolist() == [element]
+    assert set(actual.res_name) == {code}
